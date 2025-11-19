@@ -1,8 +1,12 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using System.Text.Json;
 using TodoApi.Controllers;
 using TodoApi.Data;
 using TodoApi.Data.Models;
+using TodoApi.Dto;
 using TodoApi.Models;
 
 namespace TodoApi.Test.Controllers
@@ -32,17 +36,20 @@ namespace TodoApi.Test.Controllers
             _context.TodoItems.AddRange(_todoItems);
             _context.SaveChanges();
 
-            _controller = new TodoItemsController(_context);
+            var logger = NullLogger<TodoItemsController>.Instance;
+            _controller = new TodoItemsController(_context, logger);
         }
         
         [TestMethod]
         public async Task GetTodoItems_ReturnsAllItems()
         {
-            var result = await _controller.GetTodoItems();
+            var paginationParams = new PaginationParams { PageNumber = 1, PageSize = 10 };
+            var result = await _controller.GetTodoItems(paginationParams);
             
-            var items = result.Value;
-            Assert.IsNotNull(items);
-            Assert.AreEqual(2, items.Count());
+            var response = result.Value;
+            Assert.IsNotNull(response);
+            Assert.AreEqual(2, response.Data.Count());
+            Assert.AreEqual(2, response.TotalRecords);
         }
 
         [TestMethod]
@@ -82,7 +89,7 @@ namespace TodoApi.Test.Controllers
 
             var result = await _controller.PutTodoItem(1, todoItemDto);
 
-            Assert.IsInstanceOfType(result, typeof(BadRequestResult));
+            Assert.IsInstanceOfType(result, typeof(BadRequestObjectResult));
         }
 
         [TestMethod]
@@ -93,6 +100,36 @@ namespace TodoApi.Test.Controllers
             var result = await _controller.PutTodoItem(3, todoItemDto);
 
             Assert.IsInstanceOfType(result, typeof(NotFoundResult));
+        }
+
+        [TestMethod]
+        public async Task GetTodoItem_WithSecret_DoesNotExposeSecretField()
+        {
+            // Arrange: Add an item with a secret
+            var itemWithSecret = new TodoItem 
+            { 
+                Id = 3, 
+                Name = "Secret Item", 
+                IsComplete = false,
+                Secret = "This should never be exposed!"
+            };
+            _context.TodoItems.Add(itemWithSecret);
+            await _context.SaveChangesAsync();
+
+            // Act: Get the item through the API
+            var result = await _controller.GetTodoItem(3);
+            var dto = result.Value;
+
+            // Assert: Verify DTO doesn't have Secret property
+            Assert.IsNotNull(dto);
+            var dtoType = dto.GetType();
+            var secretProperty = dtoType.GetProperty("Secret");
+            Assert.IsNull(secretProperty, "TodoItemDto should not have a Secret property");
+
+            // Additional verification: Serialize to JSON and ensure Secret is not present
+            var json = JsonSerializer.Serialize(dto);
+            Assert.IsFalse(json.Contains("secret", StringComparison.OrdinalIgnoreCase) && json.Contains("This should never be exposed!"), "Serialized DTO should not contain Secret field with its value");
+            Assert.IsFalse(json.Contains("This should never be exposed!"), "Serialized DTO should not contain secret value");
         }
     }
 }
